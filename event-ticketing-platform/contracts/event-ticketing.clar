@@ -114,7 +114,7 @@
         (asserts! (<= refund-window (var-get max-refund-window))
             ERR-INVALID-PRICE
         )
-        (asserts! (> date block-height) ERR-EVENT-EXPIRED)
+        (asserts! (> date stacks-block-height) ERR-EVENT-EXPIRED)
 
         (ok (begin
             ;; Create event
@@ -178,7 +178,7 @@
                 event-id: event-id,
                 owner: caller,
                 purchase-price: (get ticket-price event),
-                purchase-date: block-height,
+                purchase-date: stacks-block-height,
                 is-used: false,
                 is-refunded: false,
                 seat-number: none,
@@ -220,5 +220,74 @@
             ;; Increment ticket counter
             (var-set next-ticket-id (+ ticket-id u1))
         ))
+    )
+)
+
+;; Ticket Validation
+(define-public (validate-ticket (ticket-id uint))
+    (let (
+            (ticket (unwrap! (get-ticket ticket-id) ERR-TICKET-NOT-FOUND))
+            (event (unwrap! (get-event (get event-id ticket)) ERR-EVENT-NOT-FOUND))
+            (caller tx-sender)
+        )
+        ;; Validate ticket
+        (asserts! (is-eq caller (get organizer event)) ERR-NOT-AUTHORIZED)
+        (asserts! (not (get is-used ticket)) ERR-TICKET-USED)
+        (asserts! (not (get is-refunded ticket)) ERR-TICKET-USED)
+
+        (ok (map-set Tickets { ticket-id: ticket-id }
+            (merge ticket { is-used: true })
+        ))
+    )
+)
+
+;; Ticket Refund
+(define-public (refund-ticket (ticket-id uint))
+    (let (
+            (ticket (unwrap! (get-ticket ticket-id) ERR-TICKET-NOT-FOUND))
+            (event (unwrap! (get-event (get event-id ticket)) ERR-EVENT-NOT-FOUND))
+            (caller tx-sender)
+        )
+        ;; Validate refund
+        (asserts! (is-eq caller (get owner ticket)) ERR-NOT-AUTHORIZED)
+        (asserts! (not (get is-used ticket)) ERR-TICKET-USED)
+        (asserts! (not (get is-refunded ticket)) ERR-TICKET-USED)
+        (asserts!
+            (<= (- stacks-block-height (get purchase-date ticket))
+                (get refund-window event)
+            )
+            ERR-REFUND-WINDOW-CLOSED
+        )
+
+        ;; Process refund
+        (try! (stx-transfer? (get purchase-price ticket) (get organizer event) caller))
+
+        (ok (begin
+            ;; Update ticket
+            (map-set Tickets { ticket-id: ticket-id }
+                (merge ticket { is-refunded: true })
+            )
+
+            ;; Update event revenue
+            (map-set Events { event-id: (get event-id ticket) }
+                (merge event { revenue: (- (get revenue event) (get purchase-price ticket)) })
+            )
+        ))
+    )
+)
+
+;; Contract Management
+(define-public (update-platform-fee (new-fee uint))
+    (begin
+        (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+        (asserts! (<= new-fee u100) ERR-INVALID-PRICE)
+        (ok (var-set platform-fee-percent new-fee))
+    )
+)
+
+(define-public (update-min-ticket-price (new-price uint))
+    (begin
+        (asserts! (is-eq tx-sender (var-get contract-owner)) ERR-NOT-AUTHORIZED)
+        (ok (var-set min-ticket-price new-price))
     )
 )
